@@ -9,6 +9,7 @@ public class PlayerMovement : MonoBehaviour
     public float dashDuration = 0.18f;
     public float dashCooldown = 0.8f;
     public float gravity = -20f;
+    public Transform cameraTransform;
 
     private CharacterController controller;
     private Vector3 velocity;
@@ -19,6 +20,8 @@ public class PlayerMovement : MonoBehaviour
     private void Awake()
     {
         controller = GetComponent<CharacterController>();
+        if (cameraTransform == null && Camera.main != null)
+            cameraTransform = Camera.main.transform;
     }
 
     private void Update()
@@ -28,7 +31,23 @@ public class PlayerMovement : MonoBehaviour
 
         float h = Input.GetAxisRaw("Horizontal");
         float v = Input.GetAxisRaw("Vertical");
-        Vector3 inputDir = new Vector3(h, 0f, v).normalized;
+
+        Vector3 forward = Vector3.forward;
+        Vector3 right = Vector3.right;
+
+        if (cameraTransform != null)
+        {
+            forward = cameraTransform.forward;
+            right = cameraTransform.right;
+            forward.y = 0f;
+            right.y = 0f;
+            forward.Normalize();
+            right.Normalize();
+        }
+
+        Vector3 inputDir = (forward * v + right * h);
+        if (inputDir.sqrMagnitude > 1f)
+            inputDir.Normalize();
 
         if (inputDir.sqrMagnitude > 0.01f)
         {
@@ -43,16 +62,11 @@ public class PlayerMovement : MonoBehaviour
             dashCooldownTimer = dashCooldown;
         }
 
-        Vector3 move;
-        if (dashTimer > 0f)
-        {
-            dashTimer -= Time.deltaTime;
-            move = lastMoveDir * dashSpeed;
-        }
-        else
-        {
-            move = inputDir * moveSpeed;
-        }
+        Vector3 move = dashTimer > 0f
+            ? lastMoveDir * dashSpeed
+            : inputDir * moveSpeed;
+
+        dashTimer = Mathf.Max(0f, dashTimer - Time.deltaTime);
 
         if (controller.isGrounded && velocity.y < 0f)
             velocity.y = -2f;
