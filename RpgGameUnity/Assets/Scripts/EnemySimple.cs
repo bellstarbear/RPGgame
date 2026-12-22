@@ -1,141 +1,187 @@
-﻿using UnityEngine;
+﻿using System;
+using UnityEngine;
 
 public class EnemySimple : MonoBehaviour
 {
-    public int maxHp = 60;
+    [Header("Stats")]
+    public int maxHp = 100;
+    public int currentHp;
+    public int expReward = 35;
+
+    [Header("AI & Movement")]
+    public float detectRange = 10f;
+    public float attackRange = 1.8f;
     public float moveSpeed = 3.2f;
-    public float detectRange = 6f;
-    public float attackRange = 1.7f;
+    public float rotateSpeed = 10f;
+    public float gravity = -20f;
+
+    [Header("Attack")]
     public int attackDamage = 12;
-    public float attackCooldown = 1.2f;
-    public int expReward = 30;
-    public GameObject dropPrefab;
-    public float deathDestroyDelay = 0.05f;
+    public float attackCooldown = 1.4f;
+    public float attackHitDelay = 0.35f;
 
-    [Header("Aggro / Line of Sight")]
-    public bool requireLineOfSight = true;
-    public float eyeHeight = 0.9f;
-    public bool keepAggroAfterSpotted = true;
+    [Header("Death")]
+    public float destroyDelay = 2.2f;
+    public bool disableCollidersOnDeath = true;
+    public int healOnKill = 20;
 
-    [Header("Model Facing & UI")]
-    public float modelYawOffset = 0f;
-    public EnemyHealthBarWorld healthBar;
+    [Header("Animation")]
+    public Animator animator;
+    public string speedParam = "Speed";
+    public string attackTrigger = "Attack";
+    public string dieTrigger = "Die";
 
-    private int currentHp;
+    [Header("Debug")]
+    public bool logDamage = true;
+
+    private Transform playerTransform;
+    private PlayerStatsAndCombat playerCombat;
+    private CharacterController controller;
+    private Rigidbody rb;
+
+    private float verticalVelocity;
     private float attackTimer;
-    private Transform player;
-    private GameManager gameManager;
-    private bool isRegistered;
+    private float pendingHitTimer = -1f;
     private bool isDead;
-    private bool hasAggro;
-    private int obstacleMask;
+
+    public bool IsDead => isDead;
 
     private void Awake()
     {
-        currentHp = maxHp;
+        currentHp = Mathf.Max(1, maxHp);
+        isDead = false;
 
-        GameObject playerObj = GameObject.FindGameObjectWithTag("Player");
-        if (playerObj != null)
-            player = playerObj.transform;
+        controller = GetComponent<CharacterController>();
+        rb = GetComponent<Rigidbody>();
 
-        gameManager = FindAnyObjectByType<GameManager>();
+        if (animator == null)
+            animator = GetComponentInChildren<Animator>();
 
-        int enemyLayer = LayerMask.GetMask("Enemy");
-        int playerLayer = LayerMask.GetMask("Player");
-        obstacleMask = ~(enemyLayer | playerLayer);
-
-        if (healthBar != null)
-            healthBar.SetHealth(currentHp, maxHp);
+        FindPlayer();
     }
 
-    private void Start()
+    private void FindPlayer()
     {
-        if (gameManager != null && !isRegistered)
+        GameObject playerObj = GameObject.FindGameObjectWithTag("Player");
+        if (playerObj != null)
         {
-            gameManager.RegisterEnemy();
-            isRegistered = true;
+            playerTransform = playerObj.transform;
+            playerCombat = playerObj.GetComponent<PlayerStatsAndCombat>();
+            return;
+        }
+
+        PlayerStatsAndCombat found = FindAnyObjectByType<PlayerStatsAndCombat>();
+        if (found != null)
+        {
+            playerTransform = found.transform;
+            playerCombat = found;
         }
     }
 
     private void Update()
     {
-        if (isDead || player == null) return;
-
-        float dist = Vector3.Distance(transform.position, player.position);
-
-        if (!hasAggro)
+        if (isDead)
         {
-            if (dist <= detectRange && HasLineOfSight())
-                hasAggro = true;
-            else
-                return;
-        }
-        else if (!keepAggroAfterSpotted && dist > detectRange * 1.5f)
-        {
-            hasAggro = false;
+            SetSpeed(0f);
             return;
         }
 
-        Vector3 dir = player.position - transform.position;
-        dir.y = 0f;
-        if (dir.sqrMagnitude > 0.01f)
+        if (playerTransform == null)
+            FindPlayer();
+
+        if (attackTimer > 0f)
+            attackTimer -= Time.deltaTime;
+
+        if (pendingHitTimer > 0f)
         {
-            Quaternion targetRot = Quaternion.LookRotation(dir) * Quaternion.Euler(0f, modelYawOffset, 0f);
-            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, 10f * Time.deltaTime);
+            pendingHitTimer -= Time.deltaTime;
+            if (pendingHitTimer <= 0f)
+            {
+                pendingHitTimer = -1f;
+                DealAttackDamage();
+            }
         }
 
-        if (dist > attackRange)
+        Vector3 horizontalVel = Vector3.zero;
+
+        if (playerTransform != null && (playerCombat == null || !playerCombat.IsDead))
         {
-            MoveTowardsPlayer(dir);
+            Vector3 toPlayer = playerTransform.position - transform.position;
+            Vector3 flatDir = new Vector3(toPlayer.x, 0f, toPlayer.z);
+            float dist = flatDir.magnitude;
+
+            if (dist <= detectRange)
+            {
+                if (flatDir.sqrMagnitude > 0.001f)
+                {
+                    Quaternion lookRot = Quaternion.LookRotation(flatDir.normalized);
+                    transform.rotation = Quaternion.Slerp(transform.rotation, lookRot, rotateSpeed * Time.deltaTime);
+                }
+
+                if (dist > attackRange)
+                {
+                    horizontalVel = flatDir.normalized * moveSpeed;
+                }
+                else if (attackTimer <= 0f)
+                {
+                    attackTimer = attackCooldown;
+                    pendingHitTimer = attackHitDelay;
+                    TriggerAnim(attackTrigger);
+                }
+            }
+        }
+
+        ApplyMovement(horizontalVel);
+    }
+
+    private void ApplyMovement(Vector3 horizontalVel)
+    {
+        if (controller != null)
+        {
+            if (controller.isGrounded && verticalVelocity < 0f)
+                verticalVelocity = -2f;
+            else
+                verticalVelocity += gravity * Time.deltaTime;
+
+            Vector3 velocity = horizontalVel + Vector3.up * verticalVelocity;
+            controller.Move(velocity * Time.deltaTime);
+            SetSpeed(new Vector3(controller.velocity.x, 0f, controller.velocity.z).magnitude);
+        }
+        else if (rb != null)
+        {
+            Vector3 nextPos = rb.position + horizontalVel * Time.deltaTime;
+            rb.MovePosition(nextPos);
+            SetSpeed(horizontalVel.magnitude);
         }
         else
         {
-            attackTimer -= Time.deltaTime;
-            if (attackTimer <= 0f)
-            {
-                PlayerStatsAndCombat stats = player.GetComponent<PlayerStatsAndCombat>();
-                if (stats != null && !stats.IsDead)
-                    stats.TakeDamage(attackDamage);
-
-                attackTimer = attackCooldown;
-            }
+            transform.position += horizontalVel * Time.deltaTime;
+            SetSpeed(horizontalVel.magnitude);
         }
     }
 
-    private bool HasLineOfSight()
+    private void DealAttackDamage()
     {
-        if (!requireLineOfSight) return true;
+        if (isDead || playerTransform == null) return;
 
-        Vector3 origin = transform.position + Vector3.up * eyeHeight;
-        Vector3 target = player.position + Vector3.up * eyeHeight;
-        Vector3 toTarget = target - origin;
-        float distance = toTarget.magnitude;
+        float dist = Vector3.Distance(transform.position, playerTransform.position);
+        if (dist > attackRange + 0.6f) return;
 
-        if (Physics.Raycast(origin, toTarget.normalized, out RaycastHit hit, distance, obstacleMask, QueryTriggerInteraction.Ignore))
-            return hit.transform == player || hit.transform.IsChildOf(player);
+        if (playerCombat == null)
+            playerCombat = playerTransform.GetComponent<PlayerStatsAndCombat>();
 
-        return true;
-    }
-
-    private void MoveTowardsPlayer(Vector3 dir)
-    {
-        float step = moveSpeed * Time.deltaTime;
-        Vector3 origin = transform.position + Vector3.up * 0.5f;
-        int wallMask = ~LayerMask.GetMask("Enemy");
-
-        if (!Physics.SphereCast(origin, 0.35f, dir.normalized, out _, step + 0.1f, wallMask, QueryTriggerInteraction.Ignore))
-            transform.position += dir.normalized * step;
+        if (playerCombat != null && !playerCombat.IsDead)
+            playerCombat.TakeDamage(attackDamage);
     }
 
     public void TakeDamage(int amount)
     {
-        if (isDead) return;
+        if (isDead || amount <= 0) return;
 
-        hasAggro = true;
         currentHp = Mathf.Max(0, currentHp - amount);
 
-        if (healthBar != null)
-            healthBar.SetHealth(currentHp, maxHp);
+        if (logDamage)
+            Debug.Log($"[EnemySimple] Enemy took {amount} dmg | frame={Time.frameCount}");
 
         if (currentHp <= 0)
             Die();
@@ -144,49 +190,51 @@ public class EnemySimple : MonoBehaviour
     private void Die()
     {
         if (isDead) return;
+
         isDead = true;
+        pendingHitTimer = -1f;
+        SetSpeed(0f);
+        TriggerAnim(dieTrigger);
 
-        Collider[] colliders = GetComponentsInChildren<Collider>(true);
-        foreach (Collider col in colliders)
+        if (playerCombat == null)
+            FindPlayer();
+
+        if (playerCombat != null)
         {
-            col.enabled = false;
-            Destroy(col);
+            if (expReward > 0)
+                playerCombat.AddExp(expReward);
+
+            if (healOnKill > 0)
+                playerCombat.Heal(healOnKill);
         }
 
-        int ignoreLayer = LayerMask.NameToLayer("Ignore Raycast");
-        if (ignoreLayer >= 0)
+        if (disableCollidersOnDeath)
         {
-            gameObject.layer = ignoreLayer;
-            foreach (Transform child in GetComponentsInChildren<Transform>(true))
-                child.gameObject.layer = ignoreLayer;
+            foreach (Collider col in GetComponentsInChildren<Collider>())
+                col.enabled = false;
         }
 
-        foreach (Rigidbody rb in GetComponentsInChildren<Rigidbody>(true))
-        {
-            rb.linearVelocity = Vector3.zero;
-            rb.isKinematic = true;
-        }
+        if (controller != null)
+            controller.enabled = false;
 
-        Transform goblin = transform.Find("Goblin");
-        if (goblin != null)
-        {
-            goblin.SetParent(null);
-            Destroy(goblin.gameObject, 1.5f);
-        }
+        if (destroyDelay > 0f)
+            Destroy(gameObject, destroyDelay);
+    }
 
-        PlayerStatsAndCombat stats = player != null ? player.GetComponent<PlayerStatsAndCombat>() : null;
-        if (stats != null)
-            stats.AddExp(expReward);
+    private void SetSpeed(float value)
+    {
+        if (animator == null || string.IsNullOrEmpty(speedParam))
+            return;
 
-        if (dropPrefab != null)
-            Instantiate(dropPrefab, transform.position + Vector3.up * 0.5f, Quaternion.identity);
+        animator.SetFloat(speedParam, value < 0.05f ? 0f : value);
+    }
 
-        if (gameManager != null && isRegistered)
-        {
-            gameManager.EnemyDefeated();
-            isRegistered = false;
-        }
+    private void TriggerAnim(string triggerName)
+    {
+        if (animator == null || string.IsNullOrEmpty(triggerName))
+            return;
 
-        Destroy(gameObject, deathDestroyDelay);
+        animator.ResetTrigger(triggerName);
+        animator.SetTrigger(triggerName);
     }
 }

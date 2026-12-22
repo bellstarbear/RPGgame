@@ -16,10 +16,18 @@ public class PlayerStatsAndCombat : MonoBehaviour
     public Transform attackPoint;
     public float attackRange = 1.2f;
     public int attackDamage = 20;
-    public float attackCooldown = 0.55f;
+    public float attackCooldown = 0.6f;
     public bool allowMultiHitPerSwing = false;
     public LayerMask enemyLayer;
     public LayerMask obstacleLayer;
+
+    [Header("Animation")]
+    public Animator animator;
+    public string attackTriggerName = "Attack";
+    public string hitTriggerName = "Hit";
+
+    [Header("Debug")]
+    public bool logAttackSource = true;
 
     public event Action<int, int> OnHpChanged;
 
@@ -27,12 +35,15 @@ public class PlayerStatsAndCombat : MonoBehaviour
     public bool isDead => IsDead;
 
     private float cooldownTimer;
-    private bool attackPressedThisFrame;
+    private bool attackQueued;
     private readonly HashSet<EnemySimple> hitEnemiesThisSwing = new HashSet<EnemySimple>();
 
     private void Awake()
     {
         currentHp = maxHp;
+
+        if (animator == null)
+            animator = GetComponentInChildren<Animator>();
 
         if (enemyLayer == 0)
             enemyLayer = LayerMask.GetMask("Enemy");
@@ -53,24 +64,33 @@ public class PlayerStatsAndCombat : MonoBehaviour
 
         if (IsDead)
         {
-            attackPressedThisFrame = false;
+            attackQueued = false;
             return;
         }
 
-        // จับจังหวะกดปุ่มครั้งเดียวต่อ 1 เฟรม (ไม่ใช้ GetKey ค้าง)
-        bool clickedNow = attackKey == KeyCode.Mouse0
+        bool pressedThisFrame = attackKey == KeyCode.Mouse0
             ? Input.GetMouseButtonDown(0)
             : Input.GetKeyDown(attackKey);
 
-        if (clickedNow)
-            attackPressedThisFrame = true;
+        if (pressedThisFrame)
+            attackQueued = true;
 
-        if (attackPressedThisFrame && cooldownTimer <= 0f)
+        if (attackQueued && cooldownTimer <= 0f)
         {
-            attackPressedThisFrame = false;
+            attackQueued = false;
             cooldownTimer = attackCooldown;
+            TriggerAnimation(attackTriggerName);
             PerformAttack();
         }
+    }
+
+    private void TriggerAnimation(string triggerName)
+    {
+        if (animator == null || string.IsNullOrEmpty(triggerName))
+            return;
+
+        animator.ResetTrigger(triggerName);
+        animator.SetTrigger(triggerName);
     }
 
     private void PerformAttack()
@@ -100,6 +120,10 @@ public class PlayerStatsAndCombat : MonoBehaviour
                 continue;
 
             hitEnemiesThisSwing.Add(enemy);
+
+            if (logAttackSource)
+                Debug.Log($"[PlayerStatsAndCombat] Hit {enemy.name} | frame={Time.frameCount} | cd={cooldownTimer:F2}");
+
             enemy.TakeDamage(attackDamage);
 
             if (!allowMultiHitPerSwing)
@@ -112,6 +136,7 @@ public class PlayerStatsAndCombat : MonoBehaviour
         if (IsDead || amount <= 0) return;
 
         currentHp = Mathf.Max(0, currentHp - amount);
+        TriggerAnimation(hitTriggerName);
         OnHpChanged?.Invoke(currentHp, maxHp);
     }
 
